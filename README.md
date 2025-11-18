@@ -8,7 +8,7 @@ A simple dashboard widget for WordPress that allows administrators to write and 
 2. Activate the plugin from the WordPress admin panel
 3. Go to **Settings → Permalinks** and click **Save Changes**
 4. The widget will appear on the WordPress Dashboard
-5. 
+
 ## Usage
 
 1. Open the **Admin Team Notes** widget on the Dashboard
