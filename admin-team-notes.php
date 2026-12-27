@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Admin Team Notes
  * Description: Persistent dashboard notes for Administrators
- * Version: 2025.11.0
+ * Version: 2026.12.0
  * Author: github.com/hawkinslabdev
  */
 
@@ -14,7 +14,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ATN_Dashboard_Widget {
 
     const OPTION_NAME = 'atn_persistent_notes';
-    const VERSION = '1.1.0';
+    const DEFAULT_CONTENT = "Team Notes\n\nClick Edit to start writing, then Save.";
+    const VERSION = '2026.12.0';
 
     /**
      * Singleton instance
@@ -98,6 +99,7 @@ class ATN_Dashboard_Widget {
                 'callback'            => [ $this, 'handle_save' ],
                 'permission_callback' => [ $this, 'check_permission' ],
                 'args'                => [
+                    'revision' => [ 'type' => 'string' ],
                     'content' => [
                         'required'          => true,
                         'type'              => 'string',
@@ -152,12 +154,23 @@ class ATN_Dashboard_Widget {
             ], 400 );
         }
         
+        $revision = $request->get_param( 'revision' );
+        $current = get_option( self::OPTION_NAME, self::DEFAULT_CONTENT );
+        if ( null !== $revision && $content !== $current && hash( 'sha256', $current ) !== $revision ) {
+            return new WP_REST_Response( [
+                'success' => false,
+                'message' => 'Someone else saved a newer note. Copy your edits, then reload to review their changes.',
+            ], 409 );
+        }
+
         $updated = update_option( self::OPTION_NAME, $content, false );
         
         if ( $updated || get_option( self::OPTION_NAME ) === $content ) {
             return new WP_REST_Response( [
                 'success' => true,
                 'message' => 'Content saved successfully',
+                'content' => $content,
+                'revision' => hash( 'sha256', $content ),
                 'timestamp' => current_time( 'timestamp' ),
             ], 200 );
         }
@@ -172,17 +185,15 @@ class ATN_Dashboard_Widget {
      * Render widget HTML
      */
     public function render_widget() {
-        $content = get_option( 
-            self::OPTION_NAME, 
-            "Team Notes\n\nClick Edit to start writing, then Save."
-        );
+        $content = get_option( self::OPTION_NAME, self::DEFAULT_CONTENT );
         ?>
-        <div id="atn-app" class="atn-wrapper">
+        <div id="atn-app" class="atn-wrapper" data-revision="<?php echo esc_attr( hash( 'sha256', $content ) ); ?>">
             <div id="atn-view" class="atn-content"></div>
             
             <textarea 
                 id="atn-editor" 
                 class="atn-editor" 
+                aria-label="Team notes"
                 placeholder="Type your notes here..."
             ><?php echo esc_textarea( $content ); ?></textarea>
             
@@ -196,7 +207,7 @@ class ATN_Dashboard_Widget {
                 <button type="button" id="atn-cancel-btn" class="button atn-hidden">
                     Cancel
                 </button>
-                <span id="atn-status" class="atn-status"></span>
+                <span id="atn-status" class="atn-status" role="status"></span>
             </div>
         </div>
         <?php
@@ -207,7 +218,7 @@ class ATN_Dashboard_Widget {
      */
     public function enqueue_assets( $hook ) {
         // Only load on dashboard
-        if ( 'index.php' !== $hook ) {
+        if ( 'index.php' !== $hook || ! current_user_can( 'manage_options' ) ) {
             return;
         }
 
@@ -223,10 +234,7 @@ class ATN_Dashboard_Widget {
         // Pass data to JavaScript
         wp_localize_script( 'atn-script', 'ATN_CONFIG', [
             'apiUrl'     => rest_url( 'atn/v1/save' ),
-            'testUrl'    => rest_url( 'atn/v1/test' ),
-            'restBase'   => rest_url(),
             'nonce'      => wp_create_nonce( 'wp_rest' ),
-            'debug'      => defined( 'WP_DEBUG' ) && WP_DEBUG,
         ]);
         
         wp_add_inline_script( 'atn-script', $this->get_js() );
@@ -281,6 +289,7 @@ class ATN_Dashboard_Widget {
                 padding-top: 10px;
                 display: flex;
                 align-items: center;
+                flex-wrap: wrap;
                 gap: 8px;
             }
             
@@ -325,62 +334,31 @@ class ATN_Dashboard_Widget {
                     status: $('#atn-status')
                 };
                 
+                if (!elements.editor.length) return;
+
                 let originalContent = elements.editor.val();
-                let restApiWorking = false;
-                
-                /**
-                 * Test REST API connectivity
-                 */
-                async function testRestAPI() {
-                    if (!ATN_CONFIG.debug) return;
-                    
-                    try {
-                        const response = await fetch(ATN_CONFIG.testUrl);
-                        const data = await response.json();
-                        
-                        if (response.ok && data.success) {
-                            console.log('REST API is working:', data);
-                            restApiWorking = true;
-                        } else {
-                            console.error('REST API test failed:', data);
-                            showRestAPIError();
-                        }
-                        } catch (error) {
-                        console.error('REST API connection error:', error);
-                        showRestAPIError();
+                let revision = $('#atn-app').attr('data-revision');
+                let statusTimer;
+
+                function warnBeforeLeaving(event) {
+                    if (elements.editor.val() !== originalContent) {
+                        event.preventDefault();
+                        event.returnValue = '';
                     }
                 }
-                
-                /**
-                 * Show REST API error message
-                 */
-                function showRestAPIError() {
-                    const msg = 'REST API not accessible. Go to Settings -> Permalinks and click Save.';
-                    elements.btnSave.prop('disabled', true).attr('title', msg);
-                    if (ATN_CONFIG.debug) {
-                        console.warn('Fix: Visit Settings -> Permalinks -> Save Changes');
-                        console.log('Test URL:', ATN_CONFIG.testUrl);
-                        console.log('Save URL:', ATN_CONFIG.apiUrl);
-                    }
-                }
-                
-                /**
-                 * Format plain text for display (escape HTML and convert line breaks)
-                 */
-                function formatText(text) {
-                    return $('<div>').text(text).html().replace(/\\n/g, '<br>');
-                }
-                
+
                 /**
                  * Show status message
                  */
                 function showStatus(message, isError = false) {
+                    clearTimeout(statusTimer);
                     elements.status
                         .text(message)
                         .toggleClass('atn-error', isError)
                         .addClass('atn-show');
                     
-                    setTimeout(function() {
+                    if (isError) return;
+                    statusTimer = setTimeout(function() {
                         elements.status.removeClass('atn-show');
                     }, 3000);
                 }
@@ -390,15 +368,19 @@ class ATN_Dashboard_Widget {
                  */
                 function toggleMode(editMode) {
                     if (editMode) {
+                        window.addEventListener('beforeunload', warnBeforeLeaving);
+                        elements.status.text('');
                         elements.view.addClass('atn-hidden');
                         elements.editor.addClass('atn-active').focus();
                         elements.btnEdit.addClass('atn-hidden');
                         elements.btnSave.removeClass('atn-hidden');
                         elements.btnCancel.removeClass('atn-hidden');
                     } else {
+                        window.removeEventListener('beforeunload', warnBeforeLeaving);
+                        elements.status.text('');
                         elements.view.removeClass('atn-hidden');
                         elements.editor.removeClass('atn-active');
-                        elements.btnEdit.removeClass('atn-hidden');
+                        elements.btnEdit.removeClass('atn-hidden').focus();
                         elements.btnSave.addClass('atn-hidden');
                         elements.btnCancel.addClass('atn-hidden');
                     }
@@ -408,75 +390,46 @@ class ATN_Dashboard_Widget {
                  * Save notes via REST API
                  */
                 async function saveNotes() {
+                    if (elements.btnSave.prop('disabled')) return;
+
                     const content = elements.editor.val();
-                    
+                    elements.editor.prop('readOnly', true);
+                    elements.btnCancel.prop('disabled', true);
                     elements.btnSave.prop('disabled', true).text('Saving...');
-                    
+
                     try {
-                        if (ATN_CONFIG.debug) {
-                            console.log('Saving to:', ATN_CONFIG.apiUrl);
-                            console.log('Content length:', content.length);
-                        }
-                        
                         const response = await fetch(ATN_CONFIG.apiUrl, {
                             method: 'POST',
                             headers: {
                                 'Content-Type': 'application/json',
                                 'X-WP-Nonce': ATN_CONFIG.nonce
                             },
-                            body: JSON.stringify({ content: content })
+                            body: JSON.stringify({ content, revision })
                         });
                         
-                        if (ATN_CONFIG.debug) {
-                            console.log('Response status:', response.status, response.statusText);
+                        const data = await response.json();
+                        if (!response.ok || !data.success) {
+                            showStatus(data.message || 'Save failed. Please try again.', true);
+                            return;
                         }
-                        
-                        // Handle different response scenarios
-                        let data;
-                        try {
-                            data = await response.json();
-                        } catch (parseError) {
-                            console.error('Failed to parse response:', parseError);
-                            const text = await response.text();
-                            console.error('Response text:', text);
-                            throw new Error('Invalid JSON response from server');
-                        }
-                        
-                        if (ATN_CONFIG.debug) {
-                            console.log('Response data:', data);
-                        }
-                        
-                        if (response.ok && data.success) {
-                            elements.view.html(formatText(content));
-                            originalContent = content;
-                            toggleMode(false);
-                            showStatus('Saved!');
-                        } else if (response.status === 404) {
-                            const errorMsg = 'REST API route not found. Please flush permalinks: Settings -> Permalinks -> Save';
-                            console.error(errorMsg);
-                            showStatus('Error: Route not found (see console)', true);
-                            alert(errorMsg);
-                        } else if (response.status === 403) {
-                            showStatus('Error: Permission denied', true);
-                        } else {
-                            const errorMsg = data.message || 'Failed to save. Please try again.';
-                            console.error('Save failed:', data);
-                            showStatus(errorMsg, true);
-                        }
+
+                        originalContent = data.content;
+                        revision = data.revision;
+                        elements.editor.val(originalContent);
+                        elements.view.text(originalContent);
+                        toggleMode(false);
+                        showStatus('Saved!');
                     } catch (error) {
-                        console.error('Save error:', error);
-                        showStatus('Connection error: ' + error.message, true);
+                        showStatus('Could not confirm the save. Your edits are still here. Try again.', true);
                     } finally {
+                        elements.editor.prop('readOnly', false);
+                        elements.btnCancel.prop('disabled', false);
                         elements.btnSave.prop('disabled', false).text('Save Note');
                     }
                 }
-                
-                // Initialize view with formatted content
-                elements.view.html(formatText(originalContent));
-                
-                // Test REST API on load (only in debug mode)
-                testRestAPI();
-                
+
+                elements.view.text(originalContent);
+
                 // Event handlers
                 elements.btnEdit.on('click', function() {
                     toggleMode(true);

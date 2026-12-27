@@ -18,6 +18,8 @@ A simple dashboard widget for WordPress that allows administrators to write and 
 
 Notes persist when you refresh the page, log out, or navigate away.
 
+If another admin has saved a newer note, the widget blocks your save and keeps your draft in the editor. Copy your draft, reload the dashboard, then merge your edits into the latest note.
+
 ## Requirements
 
 * WordPress 5.0 or higher
