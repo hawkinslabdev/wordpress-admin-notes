@@ -7,6 +7,10 @@ on:
         description: Release tag (e.g. 2026.12.1 or v2026.12.1-rc.1)
         required: true
         type: string
+      notes_only:
+        description: Replace only the notes on an existing release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -16,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag_name }}
+      NOTES_ONLY: ${{ inputs.notes_only }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,12 +32,15 @@ jobs:
             echo "::error::Select a branch and enter a tag such as 2026.12.1 or v2026.12.1-rc.1"
             exit 1
           fi
-          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+          if [[ $NOTES_ONLY == true ]]; then
+            git show-ref --verify "refs/tags/$TAG"
+          elif git show-ref --verify --quiet "refs/tags/$TAG"; then
             echo "::error::Tag $TAG already exists"
             exit 1
           fi
 
       - name: Update plugin version and build ZIP
+        if: ${{ !inputs.notes_only }}
         run: |
           version=${TAG#v}
           sed -i -E "s/^ \* Version: .*/ * Version: $version/; s/^    const VERSION = .*/    const VERSION = '$version';/" admin-team-notes.php
@@ -47,6 +55,7 @@ jobs:
           sha256sum wordpress-admin-notes.zip > SHA256SUMS
 
       - name: Commit and tag release
+        if: ${{ !inputs.notes_only }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -61,9 +70,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          exclude=(--exclude="$TAG")
+          if [[ $TAG != *-* ]]; then
+            exclude+=(--exclude='*-*')
+          fi
+          previous=$(git describe --tags --abbrev=0 "${exclude[@]}" "refs/tags/$TAG" || true)
+          range="${previous:+$previous..}refs/tags/$TAG"
+          changes=$(git log --no-merges --reverse --format='- %s (%h)' --invert-grep --grep='^chore: release ' "$range")
+          {
+            echo "## What's changed"
+            echo
+            printf '%s\n' "${changes:-- Release $TAG}"
+            if [[ -n $previous ]]; then
+              echo
+              echo "[Full changelog]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$previous...$TAG)"
+            fi
+          } > release-notes.md
+
+          if [[ $NOTES_ONLY == true ]]; then
+            gh release edit "$TAG" --notes-file release-notes.md
+            exit 0
+          fi
+
           flags=(--latest)
           if [[ $TAG == *-* ]]; then
             flags=(--prerelease --latest=false)
           fi
-          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}" \
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file release-notes.md "${flags[@]}" \
             release/wordpress-admin-notes.zip release/SHA256SUMS
