@@ -17,6 +17,9 @@ jobs:
       - name: Check PHP syntax
         run: git ls-files -z '*.php' | xargs -0 -n1 php -l
 
+      - name: Install WordPress test dependencies
+        run: composer require --dev --no-interaction phpunit/phpunit:^9.6 yoast/phpunit-polyfills:^1.1
+
       - name: Start WordPress
         run: |
           npm install --global @wordpress/env
@@ -25,4 +28,4 @@ jobs:
       - name: Run WordPress integration tests
         run: |
           wp-env run tests-cli --env-cwd="wp-content/plugins/$(basename "$GITHUB_WORKSPACE")" \
-            phpunit -- --bootstrap tests/bootstrap.php tests
+            vendor/bin/phpunit -- --bootstrap tests/bootstrap.php tests
